@@ -470,6 +470,9 @@
       document.addEventListener("keydown", (event) => {
         if (event.code === "Escape") return;
         if (document.pointerLockElement !== renderer.domElement) return;
+        if (event.ctrlKey && event.code === "KeyW") {
+          event.preventDefault();
+        }
         if (GAME_KEY_CODES.includes(event.code)) {
           event.preventDefault();
         }
