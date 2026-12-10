@@ -42,8 +42,15 @@
     const CHARACTER_HEIGHT = 1.68;
     const MAX_ROCK_HEIGHT = CHARACTER_HEIGHT * 5;
     const CACTUS_HEIGHT = CHARACTER_HEIGHT * 1.1;
-    const BONE_NAMES = new Set(["Plane.012", "Plane.013"]);
-    const CACTUS_NAMES = new Set(["Cube.009", "Cube.010"]);
+    const ROCK_NAMES = new Set([
+      "Cube.003", "Cube.006", "Cube.007", "Cube.008", "Cube.009", "Cube.010",
+      "Icosphere.014", "Icosphere.015", "Icosphere.018", "Icosphere.019",
+      "Icosphere.020", "Icosphere.022", "Icosphere.023", "Icosphere.024",
+      "Icosphere.028", "Icosphere.030",
+      "Icosphere.031", "Icosphere.032", "Icosphere.033"
+    ]);
+    const BONE_NAMES = new Set(["Icosphere.026", "Icosphere.027"]);
+    const CACTUS_NAMES = new Set(["Cylinder.002", "Cylinder.004"]);
     const WALK_SPEED = 4.4;
     const SPRINT_SPEED = 7.4;
     const CROUCH_SPEED = 2.2;
@@ -266,13 +273,14 @@
         const propName = template.userData.propName;
         const templateBounds = new THREE.Box3().setFromObject(template);
         const templateSize = templateBounds.getSize(new THREE.Vector3());
-        const isRock = propName.startsWith("Icosphere.") && !BONE_NAMES.has(propName);
+        const isRock = ROCK_NAMES.has(propName);
         let scale;
         if (CACTUS_NAMES.has(propName)) {
           scale = CACTUS_HEIGHT / templateSize.y;
         } else if (isRock) {
           const targetHeight = 0.45 + random() * (MAX_ROCK_HEIGHT - 0.45);
-          scale = targetHeight / templateSize.y;
+          const largestDimension = Math.max(templateSize.x, templateSize.y, templateSize.z);
+          scale = targetHeight / largestDimension;
         } else {
           scale = 0.018 + random() * 0.01;
         }
