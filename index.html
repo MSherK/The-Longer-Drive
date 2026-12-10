@@ -39,6 +39,14 @@
     const TERRAIN_SEGMENTS = 32;
     const GRAVITY = 22;
     const PLAYER_RADIUS = 0.34;
+    const CHARACTER_HEIGHT = 1.68;
+    const MAX_ROCK_HEIGHT = CHARACTER_HEIGHT * 5;
+    const CACTUS_HEIGHT = CHARACTER_HEIGHT * 1.1;
+    const GROUND_FOLIAGE_NAMES = new Set([
+      "Plane.011", "Plane.014", "Plane.015", "Plane.016", "Plane.017"
+    ]);
+    const BONE_NAMES = new Set(["Plane.012", "Plane.013"]);
+    const CACTUS_NAMES = new Set(["Cube.009", "Cube.010"]);
     const WALK_SPEED = 4.4;
     const SPRINT_SPEED = 7.4;
     const CROUCH_SPEED = 2.2;
@@ -181,6 +189,15 @@
 
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      const uvs = [];
+      for (let iz = 0; iz <= TERRAIN_SEGMENTS; iz++) {
+        const worldZ = originZ - half + CHUNK_SIZE * iz / TERRAIN_SEGMENTS;
+        for (let ix = 0; ix <= TERRAIN_SEGMENTS; ix++) {
+          const worldX = originX - half + CHUNK_SIZE * ix / TERRAIN_SEGMENTS;
+          uvs.push(worldX / 8, worldZ / 8);
+        }
+      }
+      geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
 
@@ -204,8 +221,33 @@
       template.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(template);
       const center = bounds.getCenter(new THREE.Vector3());
-      template.position.set(-center.x, -bounds.min.y, -center.z);
+      template.traverse((object) => {
+        if (object.isMesh) {
+          object.geometry.translate(-center.x, -bounds.min.y, -center.z);
+        }
+      });
+      template.userData.propName = source.name;
       return template;
+    }
+
+    function setFloorTexture(floor) {
+      let floorTexture;
+      floor.scene.traverse((object) => {
+        if (floorTexture || !object.isMesh) return;
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        const material = materials.find((candidate) => candidate.map);
+        if (material) floorTexture = material.map;
+      });
+      if (!floorTexture) {
+        throw new Error("The floor model does not contain a color texture.");
+      }
+
+      floorTexture.wrapS = THREE.RepeatWrapping;
+      floorTexture.wrapT = THREE.RepeatWrapping;
+      floorTexture.colorSpace = THREE.SRGBColorSpace;
+      terrainMaterial.map = floorTexture;
+      terrainMaterial.color.set(0xffffff);
+      terrainMaterial.needsUpdate = true;
     }
 
     function makeChunk(cx, cz) {
@@ -222,10 +264,26 @@
       for (let i = 0; i < objectCount; i++) {
         if (propTemplates.length === 0) break;
 
-        const object = propTemplates[Math.floor(random() * propTemplates.length)].clone(true);
+        const template = propTemplates[Math.floor(random() * propTemplates.length)];
+        const object = template.clone(true);
+        const propName = template.userData.propName;
+        const templateBounds = new THREE.Box3().setFromObject(template);
+        const templateSize = templateBounds.getSize(new THREE.Vector3());
+        let scale;
+        if (CACTUS_NAMES.has(propName)) {
+          scale = CACTUS_HEIGHT / templateSize.y;
+        } else if (propName.startsWith("Icosphere.") && !BONE_NAMES.has(propName)) {
+          const minRockHeight = 0.35;
+          const targetHeight = minRockHeight
+            * Math.pow(MAX_ROCK_HEIGHT / minRockHeight, random());
+          scale = targetHeight / templateSize.y;
+        } else {
+          scale = 0.018 + random() * 0.01;
+        }
+
+        if (BONE_NAMES.has(propName)) object.rotation.z = Math.PI / 2;
         const placement = new THREE.Group();
         placement.rotation.y = random() * Math.PI * 2;
-        const scale = 0.018 + random() * 0.01;
         placement.scale.setScalar(scale);
         placement.add(object);
 
@@ -250,14 +308,16 @@
         bounds = new THREE.Box3().setFromObject(placement);
 
         const size = bounds.getSize(new THREE.Vector3());
-        if (size.y > 0.03) {
+        if (size.y > 0.03
+          && !GROUND_FOLIAGE_NAMES.has(propName)
+          && !BONE_NAMES.has(propName)) {
           const collider = {
-            minX: bounds.min.x,
-            maxX: bounds.max.x,
             minY: bounds.min.y,
             maxY: bounds.max.y,
-            minZ: bounds.min.z,
-            maxZ: bounds.max.z
+            centerX: (bounds.min.x + bounds.max.x) * 0.5,
+            centerZ: (bounds.min.z + bounds.max.z) * 0.5,
+            radiusX: Math.max(size.x * 0.35, 0.08),
+            radiusZ: Math.max(size.z * 0.35, 0.08)
           };
           colliders.push(collider);
           chunk.colliders.push(collider);
@@ -299,11 +359,9 @@
       const topY = floorY + height;
       for (const box of colliders) {
         if (topY <= box.minY || floorY >= box.maxY) continue;
-        const nearestX = THREE.MathUtils.clamp(x, box.minX, box.maxX);
-        const nearestZ = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
-        const dx = x - nearestX;
-        const dz = z - nearestZ;
-        if (dx * dx + dz * dz < PLAYER_RADIUS * PLAYER_RADIUS) return true;
+        const dx = (x - box.centerX) / (box.radiusX + PLAYER_RADIUS);
+        const dz = (z - box.centerZ) / (box.radiusZ + PLAYER_RADIUS);
+        if (dx * dx + dz * dz < 1) return true;
       }
       return false;
     }
@@ -312,11 +370,9 @@
       let groundY = terrainHeight(x, z);
       for (const box of colliders) {
         if (box.maxY <= groundY || box.maxY > referenceY + 0.12) continue;
-        const nearestX = THREE.MathUtils.clamp(x, box.minX, box.maxX);
-        const nearestZ = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
-        const dx = x - nearestX;
-        const dz = z - nearestZ;
-        if (dx * dx + dz * dz < PLAYER_RADIUS * PLAYER_RADIUS) {
+        const dx = (x - box.centerX) / (box.radiusX + PLAYER_RADIUS);
+        const dz = (z - box.centerZ) / (box.radiusZ + PLAYER_RADIUS);
+        if (dx * dx + dz * dz < 1) {
           groundY = box.maxY;
         }
       }
@@ -376,11 +432,9 @@
         if (player.verticalVelocity <= 0) {
           for (const box of colliders) {
             if (box.maxY <= floorY || box.maxY > previousY || box.maxY < player.y) continue;
-            const nearestX = THREE.MathUtils.clamp(player.x, box.minX, box.maxX);
-            const nearestZ = THREE.MathUtils.clamp(player.z, box.minZ, box.maxZ);
-            const dx = player.x - nearestX;
-            const dz = player.z - nearestZ;
-            if (dx * dx + dz * dz < PLAYER_RADIUS * PLAYER_RADIUS) {
+            const dx = (player.x - box.centerX) / (box.radiusX + PLAYER_RADIUS);
+            const dz = (player.z - box.centerZ) / (box.radiusZ + PLAYER_RADIUS);
+            if (dx * dx + dz * dz < 1) {
               floorY = Math.max(floorY, box.maxY);
             }
           }
@@ -544,11 +598,13 @@
     }
 
     async function startGame() {
-      const [environment, character] = await Promise.all([
+      const [environment, character, floor] = await Promise.all([
         loader.loadAsync("./models/environment/desert_environment.glb"),
-        loader.loadAsync("./models/character/stickman.glb")
+        loader.loadAsync("./models/character/stickman.glb"),
+        loader.loadAsync("./models/environment/floor.glb")
       ]);
 
+      setFloorTexture(floor);
       const environmentRoot = environment.scene.getObjectByName("RootNode");
       if (!environmentRoot || environmentRoot.children.length === 0) {
         throw new Error("The desert environment contains no individual objects.");
