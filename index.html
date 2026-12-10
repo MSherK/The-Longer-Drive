@@ -42,6 +42,10 @@
     const WALK_SPEED = 4.4;
     const SPRINT_SPEED = 7.4;
     const CROUCH_SPEED = 2.2;
+    const GAME_KEY_CODES = [
+      "KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ShiftRight",
+      "ControlLeft", "ControlRight", "KeyC", "KeyR"
+    ];
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x79b9e8);
@@ -304,19 +308,34 @@
       return false;
     }
 
+    function groundHeightAt(x, z, referenceY) {
+      let groundY = terrainHeight(x, z);
+      for (const box of colliders) {
+        if (box.maxY <= groundY || box.maxY > referenceY + 0.12) continue;
+        const nearestX = THREE.MathUtils.clamp(x, box.minX, box.maxX);
+        const nearestZ = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
+        const dx = x - nearestX;
+        const dz = z - nearestZ;
+        if (dx * dx + dz * dz < PLAYER_RADIUS * PLAYER_RADIUS) {
+          groundY = box.maxY;
+        }
+      }
+      return groundY;
+    }
+
     function updatePlayer(delta) {
-      player.crouching = keys.has("Control") || keys.has("c") || keys.has("C");
-      player.sprinting = !player.crouching && keys.has("Shift");
+      player.crouching = keys.has("ControlLeft") || keys.has("ControlRight") || keys.has("KeyC");
+      player.sprinting = !player.crouching && (keys.has("ShiftLeft") || keys.has("ShiftRight"));
       player.height = player.crouching ? 1.02 : 1.72;
       player.eyeHeight = player.crouching ? 0.91 : 1.57;
 
       movement.set(0, 0, 0);
       forward.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
       right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
-      if (keys.has("w") || keys.has("W")) movement.add(forward);
-      if (keys.has("s") || keys.has("S")) movement.sub(forward);
-      if (keys.has("d") || keys.has("D")) movement.add(right);
-      if (keys.has("a") || keys.has("A")) movement.sub(right);
+      if (keys.has("KeyW")) movement.add(forward);
+      if (keys.has("KeyS")) movement.sub(forward);
+      if (keys.has("KeyD")) movement.add(right);
+      if (keys.has("KeyA")) movement.sub(right);
       player.moving = movement.lengthSq() > 0;
       if (player.moving) movement.normalize();
 
@@ -326,21 +345,46 @@
       const nextX = player.x + movement.x * speed * delta;
       const nextZ = player.z + movement.z * speed * delta;
 
-      if (player.grounded) player.y = terrainHeight(player.x, player.z);
       const height = player.crouching ? 1.02 : 1.72;
+      if (player.grounded) {
+        player.y = groundHeightAt(player.x, player.z, player.y);
+      }
 
-      const testXFloor = player.grounded ? terrainHeight(nextX, player.z) : player.y;
+      const testXFloor = player.grounded
+        ? groundHeightAt(nextX, player.z, player.y)
+        : player.y;
       if (!collidesAt(nextX, player.z, testXFloor, height)) player.x = nextX;
 
-      const testZFloor = player.grounded ? terrainHeight(player.x, nextZ) : player.y;
+      const testZFloor = player.grounded
+        ? groundHeightAt(player.x, nextZ, player.y)
+        : player.y;
       if (!collidesAt(player.x, nextZ, testZFloor, height)) player.z = nextZ;
 
-      const floorY = terrainHeight(player.x, player.z);
       if (player.grounded) {
-        player.y = floorY;
+        const floorY = groundHeightAt(player.x, player.z, player.y);
+        if (floorY < player.y - 0.35) {
+          player.grounded = false;
+          player.verticalVelocity = 0;
+        } else {
+          player.y = floorY;
+        }
       } else {
+        const previousY = player.y;
         player.verticalVelocity -= GRAVITY * delta;
         player.y += player.verticalVelocity * delta;
+        let floorY = terrainHeight(player.x, player.z);
+        if (player.verticalVelocity <= 0) {
+          for (const box of colliders) {
+            if (box.maxY <= floorY || box.maxY > previousY || box.maxY < player.y) continue;
+            const nearestX = THREE.MathUtils.clamp(player.x, box.minX, box.maxX);
+            const nearestZ = THREE.MathUtils.clamp(player.z, box.minZ, box.maxZ);
+            const dx = player.x - nearestX;
+            const dz = player.z - nearestZ;
+            if (dx * dx + dz * dz < PLAYER_RADIUS * PLAYER_RADIUS) {
+              floorY = Math.max(floorY, box.maxY);
+            }
+          }
+        }
         if (player.y <= floorY) {
           player.y = floorY;
           player.verticalVelocity = 0;
@@ -424,11 +468,13 @@
 
     function installInput() {
       document.addEventListener("keydown", (event) => {
-        if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
+        if (event.code === "Escape") return;
+        if (document.pointerLockElement !== renderer.domElement) return;
+        if (GAME_KEY_CODES.includes(event.code)) {
           event.preventDefault();
         }
 
-        keys.add(event.key);
+        keys.add(event.code);
         if (event.code === "Space" && player.grounded && !player.crouching) {
           player.verticalVelocity = 8.3;
           player.grounded = false;
@@ -436,12 +482,27 @@
         if (event.code === "KeyR" && !event.repeat) {
           thirdPerson = !thirdPerson;
         }
-      });
+      }, true);
 
-      document.addEventListener("keyup", (event) => keys.delete(event.key));
+      document.addEventListener("keyup", (event) => keys.delete(event.code), true);
       window.addEventListener("blur", () => {
         keys.clear();
         mouseDown = false;
+      });
+      document.addEventListener("pointerlockchange", () => {
+        keys.clear();
+        if (document.pointerLockElement !== renderer.domElement) {
+          if (navigator.keyboard && typeof navigator.keyboard.unlock === "function") {
+            navigator.keyboard.unlock();
+          }
+          mouseDown = false;
+          return;
+        }
+        if (navigator.keyboard && typeof navigator.keyboard.lock === "function") {
+          navigator.keyboard.lock(GAME_KEY_CODES).catch((error) => {
+            console.warn("Browser keyboard locking is unavailable:", error);
+          });
+        }
       });
 
       renderer.domElement.addEventListener("click", () => {
