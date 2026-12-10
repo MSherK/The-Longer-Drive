@@ -42,9 +42,6 @@
     const CHARACTER_HEIGHT = 1.68;
     const MAX_ROCK_HEIGHT = CHARACTER_HEIGHT * 5;
     const CACTUS_HEIGHT = CHARACTER_HEIGHT * 1.1;
-    const GROUND_FOLIAGE_NAMES = new Set([
-      "Plane.011", "Plane.014", "Plane.015", "Plane.016", "Plane.017"
-    ]);
     const BONE_NAMES = new Set(["Plane.012", "Plane.013"]);
     const CACTUS_NAMES = new Set(["Cube.009", "Cube.010"]);
     const WALK_SPEED = 4.4;
@@ -269,13 +266,12 @@
         const propName = template.userData.propName;
         const templateBounds = new THREE.Box3().setFromObject(template);
         const templateSize = templateBounds.getSize(new THREE.Vector3());
+        const isRock = propName.startsWith("Icosphere.") && !BONE_NAMES.has(propName);
         let scale;
         if (CACTUS_NAMES.has(propName)) {
           scale = CACTUS_HEIGHT / templateSize.y;
-        } else if (propName.startsWith("Icosphere.") && !BONE_NAMES.has(propName)) {
-          const minRockHeight = 0.35;
-          const targetHeight = minRockHeight
-            * Math.pow(MAX_ROCK_HEIGHT / minRockHeight, random());
+        } else if (isRock) {
+          const targetHeight = 0.45 + random() * (MAX_ROCK_HEIGHT - 0.45);
           scale = targetHeight / templateSize.y;
         } else {
           scale = 0.018 + random() * 0.01;
@@ -308,9 +304,7 @@
         bounds = new THREE.Box3().setFromObject(placement);
 
         const size = bounds.getSize(new THREE.Vector3());
-        if (size.y > 0.03
-          && !GROUND_FOLIAGE_NAMES.has(propName)
-          && !BONE_NAMES.has(propName)) {
+        if (size.y > 0.03 && (CACTUS_NAMES.has(propName) || isRock)) {
           const collider = {
             minY: bounds.min.y,
             maxY: bounds.max.y,
