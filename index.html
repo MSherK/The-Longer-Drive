@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Desert</title>
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #79b9e8;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <script type="module">
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+    const WORLD_SEED = 714037;
+    const CHUNK_SIZE = 48;
+    const CHUNK_RADIUS = 2;
+    const TERRAIN_SEGMENTS = 32;
+    const GRAVITY = 22;
+    const PLAYER_RADIUS = 0.34;
+    const WALK_SPEED = 4.4;
+    const SPRINT_SPEED = 7.4;
+    const CROUCH_SPEED = 2.2;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x79b9e8);
+
+    const camera = new THREE.PerspectiveCamera(
+      75,
+      window.innerWidth / window.innerHeight,
+      0.08,
+      500
+    );
+    camera.rotation.order = "YXZ";
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xfff4dc, 0x88765d, 2.0));
+    const sun = new THREE.DirectionalLight(0xfff2d8, 2.2);
+    sun.position.set(-35, 55, 24);
+    scene.add(sun);
+
+    const terrainMaterial = new THREE.MeshStandardMaterial({
+      color: 0xcbb78f,
+      roughness: 1
+    });
+
+    const loader = new GLTFLoader();
+    const player = {
+      x: 0,
+      z: 0,
+      y: 0,
+      verticalVelocity: 0,
+      yaw: 0,
+      pitch: 0,
+      grounded: true,
+      crouching: false,
+      sprinting: false,
+      moving: false,
+      height: 1.72,
+      eyeHeight: 1.57
+    };
+
+    const keys = new Set();
+    const chunks = new Map();
+    const colliders = [];
+    const clock = new THREE.Clock();
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const movement = new THREE.Vector3();
+    const lookTarget = new THREE.Vector3();
+    const cameraOffset = new THREE.Vector3();
+    const groundRaycaster = new THREE.Raycaster();
+    const groundRayOrigin = new THREE.Vector3();
+    const groundRayDirection = new THREE.Vector3(0, -1, 0);
+    let characterVisual;
+    let characterScene;
+    let propTemplates = [];
+    let thirdPerson = false;
+    let mouseDown = false;
+    let animationTime = 0;
+
+    function hashNoise(x, z) {
+      let n = (Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263) ^ WORLD_SEED) | 0;
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 2147483648 - 1;
+    }
+
+    function smoothNoise(x, z) {
+      const x0 = Math.floor(x);
+      const z0 = Math.floor(z);
+      const fx = x - x0;
+      const fz = z - z0;
+      const sx = fx * fx * (3 - 2 * fx);
+      const sz = fz * fz * (3 - 2 * fz);
+      const a = THREE.MathUtils.lerp(hashNoise(x0, z0), hashNoise(x0 + 1, z0), sx);
+      const b = THREE.MathUtils.lerp(hashNoise(x0, z0 + 1), hashNoise(x0 + 1, z0 + 1), sx);
+      return THREE.MathUtils.lerp(a, b, sz);
+    }
+
+    function terrainHeight(x, z) {
+      return smoothNoise(x * 0.012, z * 0.012) * 5.2
+        + smoothNoise(x * 0.037 + 41, z * 0.037 - 19) * 1.35;
+    }
+
+    function seededRandom(cx, cz) {
+      let state = (
+        Math.imul(cx | 0, 73856093)
+        ^ Math.imul(cz | 0, 19349663)
+        ^ WORLD_SEED
+      ) >>> 0;
+      return function () {
+        state = (state + 0x6D2B79F5) >>> 0;
+        let value = state;
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function createTerrain(cx, cz) {
+      const positions = [];
+      const indices = [];
+      const half = CHUNK_SIZE * 0.5;
+      const originX = cx * CHUNK_SIZE;
+      const originZ = cz * CHUNK_SIZE;
+      const stride = TERRAIN_SEGMENTS + 1;
+
+      for (let iz = 0; iz <= TERRAIN_SEGMENTS; iz++) {
+        const localZ = -half + CHUNK_SIZE * iz / TERRAIN_SEGMENTS;
+        for (let ix = 0; ix <= TERRAIN_SEGMENTS; ix++) {
+          const localX = -half + CHUNK_SIZE * ix / TERRAIN_SEGMENTS;
+          positions.push(
+            localX,
+            terrainHeight(originX + localX, originZ + localZ),
+            localZ
+          );
+        }
+      }
+
+      for (let iz = 0; iz < TERRAIN_SEGMENTS; iz++) {
+        for (let ix = 0; ix < TERRAIN_SEGMENTS; ix++) {
+          const a = iz * stride + ix;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          indices.push(a, c, b, b, c, d);
+        }
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setIndex(indices);
+      geometry.computeVertexNormals();
+
+      const terrain = new THREE.Mesh(geometry, terrainMaterial);
+      terrain.position.set(originX, 0, originZ);
+      terrain.receiveShadow = true;
+      return terrain;
+    }
+
+    function makeCenteredTemplate(source) {
+      source.updateWorldMatrix(true, true);
+      const template = new THREE.Group();
+      source.traverse((object) => {
+        if (!object.isMesh) return;
+        const geometry = object.geometry.clone();
+        geometry.applyMatrix4(object.matrixWorld);
+        const mesh = new THREE.Mesh(geometry, object.material);
+        template.add(mesh);
+      });
+
+      template.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(template);
+      const center = bounds.getCenter(new THREE.Vector3());
+      template.position.set(-center.x, -bounds.min.y, -center.z);
+      return template;
+    }
+
+    function makeChunk(cx, cz) {
+      const key = `${cx},${cz}`;
+      const root = new THREE.Group();
+      const terrain = createTerrain(cx, cz);
+      const chunk = { root, terrainGeometry: terrain.geometry, colliders: [] };
+      root.add(terrain);
+      scene.add(root);
+      root.updateMatrixWorld(true);
+
+      const random = seededRandom(cx, cz);
+      const objectCount = 5 + Math.floor(random() * 5);
+      for (let i = 0; i < objectCount; i++) {
+        if (propTemplates.length === 0) break;
+
+        const object = propTemplates[Math.floor(random() * propTemplates.length)].clone(true);
+        const placement = new THREE.Group();
+        placement.rotation.y = random() * Math.PI * 2;
+        const scale = 0.018 + random() * 0.01;
+        placement.scale.setScalar(scale);
+        placement.add(object);
+
+        const worldX = cx * CHUNK_SIZE + (random() - 0.5) * CHUNK_SIZE * 0.88;
+        const worldZ = cz * CHUNK_SIZE + (random() - 0.5) * CHUNK_SIZE * 0.88;
+        if (Math.hypot(worldX, worldZ) < 7.5
+          || Math.hypot(worldX - player.x, worldZ - player.z) < 3) continue;
+
+        placement.position.set(worldX, 0, worldZ);
+        root.add(placement);
+        placement.updateMatrixWorld(true);
+
+        let bounds = new THREE.Box3().setFromObject(placement);
+        groundRayOrigin.set(worldX, terrainHeight(worldX, worldZ) + 100, worldZ);
+        groundRaycaster.set(groundRayOrigin, groundRayDirection);
+        const groundHits = groundRaycaster.intersectObject(terrain, false);
+        if (groundHits.length === 0) {
+          throw new Error(`Could not find terrain beneath a desert object at ${worldX}, ${worldZ}.`);
+        }
+        placement.position.y += groundHits[0].point.y - bounds.min.y;
+        placement.updateMatrixWorld(true);
+        bounds = new THREE.Box3().setFromObject(placement);
+
+        const size = bounds.getSize(new THREE.Vector3());
+        if (size.y > 0.03) {
+          const collider = {
+            minX: bounds.min.x,
+            maxX: bounds.max.x,
+            minY: bounds.min.y,
+            maxY: bounds.max.y,
+            minZ: bounds.min.z,
+            maxZ: bounds.max.z
+          };
+          colliders.push(collider);
+          chunk.colliders.push(collider);
+        }
+      }
+
+      chunks.set(key, chunk);
+    }
+
+    function updateChunks() {
+      const centerX = Math.floor(player.x / CHUNK_SIZE + 0.5);
+      const centerZ = Math.floor(player.z / CHUNK_SIZE + 0.5);
+
+      for (let dz = -CHUNK_RADIUS; dz <= CHUNK_RADIUS; dz++) {
+        for (let dx = -CHUNK_RADIUS; dx <= CHUNK_RADIUS; dx++) {
+          const cx = centerX + dx;
+          const cz = centerZ + dz;
+          const key = `${cx},${cz}`;
+          if (!chunks.has(key)) makeChunk(cx, cz);
+        }
+      }
+
+      for (const [key, chunk] of chunks) {
+        const [cx, cz] = key.split(",").map(Number);
+        if (Math.abs(cx - centerX) <= CHUNK_RADIUS + 1
+          && Math.abs(cz - centerZ) <= CHUNK_RADIUS + 1) continue;
+
+        scene.remove(chunk.root);
+        chunk.terrainGeometry.dispose();
+        for (const collider of chunk.colliders) {
+          const index = colliders.indexOf(collider);
+          if (index !== -1) colliders.splice(index, 1);
+        }
+        chunks.delete(key);
+      }
+    }
+
+    function collidesAt(x, z, floorY, height) {
+      const topY = floorY + height;
+      for (const box of colliders) {
+        if (topY <= box.minY || floorY >= box.maxY) continue;
+        const nearestX = THREE.MathUtils.clamp(x, box.minX, box.maxX);
+        const nearestZ = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
+        const dx = x - nearestX;
+        const dz = z - nearestZ;
+        if (dx * dx + dz * dz < PLAYER_RADIUS * PLAYER_RADIUS) return true;
+      }
+      return false;
+    }
+
+    function updatePlayer(delta) {
+      player.crouching = keys.has("Control") || keys.has("c") || keys.has("C");
+      player.sprinting = !player.crouching && keys.has("Shift");
+      player.height = player.crouching ? 1.02 : 1.72;
+      player.eyeHeight = player.crouching ? 0.91 : 1.57;
+
+      movement.set(0, 0, 0);
+      forward.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+      right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+      if (keys.has("w") || keys.has("W")) movement.add(forward);
+      if (keys.has("s") || keys.has("S")) movement.sub(forward);
+      if (keys.has("d") || keys.has("D")) movement.add(right);
+      if (keys.has("a") || keys.has("A")) movement.sub(right);
+      player.moving = movement.lengthSq() > 0;
+      if (player.moving) movement.normalize();
+
+      const speed = player.crouching
+        ? CROUCH_SPEED
+        : player.sprinting ? SPRINT_SPEED : WALK_SPEED;
+      const nextX = player.x + movement.x * speed * delta;
+      const nextZ = player.z + movement.z * speed * delta;
+
+      if (player.grounded) player.y = terrainHeight(player.x, player.z);
+      const height = player.crouching ? 1.02 : 1.72;
+
+      const testXFloor = player.grounded ? terrainHeight(nextX, player.z) : player.y;
+      if (!collidesAt(nextX, player.z, testXFloor, height)) player.x = nextX;
+
+      const testZFloor = player.grounded ? terrainHeight(player.x, nextZ) : player.y;
+      if (!collidesAt(player.x, nextZ, testZFloor, height)) player.z = nextZ;
+
+      const floorY = terrainHeight(player.x, player.z);
+      if (player.grounded) {
+        player.y = floorY;
+      } else {
+        player.verticalVelocity -= GRAVITY * delta;
+        player.y += player.verticalVelocity * delta;
+        if (player.y <= floorY) {
+          player.y = floorY;
+          player.verticalVelocity = 0;
+          player.grounded = true;
+        }
+      }
+    }
+
+    function updateCharacterAnimation(delta) {
+      animationTime += delta;
+      if (!characterVisual) return;
+
+      const state = !player.grounded
+        ? "jump"
+        : player.crouching
+          ? "crouch"
+          : player.moving && player.sprinting
+            ? "sprint"
+            : player.moving ? "walk" : "idle";
+
+      const speeds = { idle: 1.7, walk: 8, sprint: 12.5, crouch: 4, jump: 5 };
+      const amplitudes = { idle: 0.025, walk: 0.075, sprint: 0.11, crouch: 0.025, jump: 0.035 };
+      const phase = animationTime * speeds[state];
+      const bob = Math.sin(phase * 2) * amplitudes[state];
+      const crouchScale = player.crouching ? 0.62 : 1;
+      characterVisual.position.y = bob;
+      characterVisual.scale.y = THREE.MathUtils.damp(characterVisual.scale.y, crouchScale, 12, delta);
+      characterVisual.scale.x = 1 + Math.max(0, bob) * 0.28;
+      characterVisual.scale.z = 1 + Math.max(0, bob) * 0.28;
+
+      const forwardLean = state === "sprint" ? -0.13 : state === "walk" ? -0.055 : 0;
+      characterVisual.rotation.x = THREE.MathUtils.damp(
+        characterVisual.rotation.x,
+        forwardLean + (state === "jump" ? -0.12 : 0),
+        9,
+        delta
+      );
+      characterVisual.rotation.z = THREE.MathUtils.damp(
+        characterVisual.rotation.z,
+        player.moving ? Math.sin(phase) * (state === "sprint" ? 0.045 : 0.025) : 0,
+        9,
+        delta
+      );
+    }
+
+    function updateCamera() {
+      const eyeHeight = player.y + player.eyeHeight;
+      if (!thirdPerson) {
+        camera.position.set(player.x, eyeHeight, player.z);
+        camera.rotation.set(player.pitch, player.yaw, 0, "YXZ");
+        return;
+      }
+
+      forward.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+      lookTarget.set(player.x, player.y + 1.12, player.z);
+      cameraOffset.set(
+        -forward.x * 4.7,
+        2.1 - player.pitch * 1.3,
+        -forward.z * 4.7
+      );
+      camera.position.copy(lookTarget).add(cameraOffset);
+      camera.lookAt(lookTarget);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const delta = Math.min(clock.getDelta(), 0.05);
+      updatePlayer(delta);
+      updateChunks();
+
+      if (characterVisual) {
+        characterVisual.parent.position.set(player.x, player.y, player.z);
+        characterVisual.parent.rotation.y = player.yaw + Math.PI;
+        characterScene.visible = thirdPerson;
+      }
+
+      updateCharacterAnimation(delta);
+      updateCamera();
+      renderer.render(scene, camera);
+    }
+
+    function installInput() {
+      document.addEventListener("keydown", (event) => {
+        if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
+          event.preventDefault();
+        }
+
+        keys.add(event.key);
+        if (event.code === "Space" && player.grounded && !player.crouching) {
+          player.verticalVelocity = 8.3;
+          player.grounded = false;
+        }
+        if (event.code === "KeyR" && !event.repeat) {
+          thirdPerson = !thirdPerson;
+        }
+      });
+
+      document.addEventListener("keyup", (event) => keys.delete(event.key));
+      window.addEventListener("blur", () => {
+        keys.clear();
+        mouseDown = false;
+      });
+
+      renderer.domElement.addEventListener("click", () => {
+        if (document.pointerLockElement !== renderer.domElement) {
+          const request = renderer.domElement.requestPointerLock();
+          if (request && typeof request.catch === "function") {
+            request.catch((error) => console.error("Pointer lock is unavailable:", error));
+          }
+        }
+      });
+
+      renderer.domElement.addEventListener("mousedown", () => {
+        mouseDown = true;
+      });
+      window.addEventListener("mouseup", () => {
+        mouseDown = false;
+      });
+
+      document.addEventListener("mousemove", (event) => {
+        if (document.pointerLockElement !== renderer.domElement && !mouseDown) return;
+        player.yaw -= event.movementX * 0.0022;
+        player.pitch = THREE.MathUtils.clamp(
+          player.pitch - event.movementY * 0.002,
+          -1.35,
+          1.35
+        );
+      });
+
+      window.addEventListener("resize", () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+    }
+
+    async function startGame() {
+      const [environment, character] = await Promise.all([
+        loader.loadAsync("./models/environment/desert_environment.glb"),
+        loader.loadAsync("./models/character/stickman.glb")
+      ]);
+
+      const environmentRoot = environment.scene.getObjectByName("RootNode");
+      if (!environmentRoot || environmentRoot.children.length === 0) {
+        throw new Error("The desert environment contains no individual objects.");
+      }
+      propTemplates = environmentRoot.children.map(makeCenteredTemplate);
+
+      characterScene = character.scene;
+      characterScene.updateMatrixWorld(true);
+      const characterBounds = new THREE.Box3().setFromObject(characterScene);
+      const originalHeight = characterBounds.max.y - characterBounds.min.y;
+      if (!(originalHeight > 0)) throw new Error("The stickman model has invalid dimensions.");
+
+      const modelScale = 1.68 / originalHeight;
+      characterScene.scale.setScalar(modelScale);
+      characterScene.position.y = -characterBounds.min.y * modelScale;
+      characterVisual = new THREE.Group();
+      characterVisual.add(characterScene);
+      const characterRoot = new THREE.Group();
+      characterRoot.add(characterVisual);
+      scene.add(characterRoot);
+
+      player.y = terrainHeight(player.x, player.z);
+      installInput();
+      updateChunks();
+      animate();
+    }
+
+    startGame().catch((error) => {
+      console.error("Could not start the desert game:", error);
+      document.body.textContent = `Could not load the game assets: ${error.message}`;
+      document.body.style.cssText = "padding:24px;color:#2b1f13;font:16px sans-serif";
+    });
+  </script>
+</body>
+</html>
