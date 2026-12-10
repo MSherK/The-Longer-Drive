@@ -501,15 +501,17 @@
           mouseDown = false;
           return;
         }
-        if (navigator.keyboard && typeof navigator.keyboard.lock === "function") {
-          navigator.keyboard.lock(GAME_KEY_CODES).catch((error) => {
-            console.warn("Browser keyboard locking is unavailable:", error);
-          });
-        }
       });
 
       renderer.domElement.addEventListener("click", () => {
         if (document.pointerLockElement !== renderer.domElement) {
+          if (navigator.keyboard && typeof navigator.keyboard.lock === "function") {
+            navigator.keyboard.lock(GAME_KEY_CODES).catch((error) => {
+              console.warn("Browser keyboard locking is unavailable:", error);
+            });
+          } else {
+            console.warn("Browser keyboard locking is unavailable; Ctrl+W may close the tab.");
+          }
           const request = renderer.domElement.requestPointerLock();
           if (request && typeof request.catch === "function") {
             request.catch((error) => console.error("Pointer lock is unavailable:", error));
